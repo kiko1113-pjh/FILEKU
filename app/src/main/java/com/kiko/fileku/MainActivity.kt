@@ -1,14 +1,15 @@
 
 package com.kiko.fileku
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.database.Cursor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,10 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Navy = Color(0xFF081426)
@@ -46,84 +49,102 @@ class MainActivity : ComponentActivity() {
 data class FileEntry(
     val id: String,
     val name: String,
-    val isDirectory: Boolean,
+    val mime: String,
+    val directory: Boolean,
     val size: Long
 )
 
-data class FolderLevel(
-    val id: String,
-    val name: String
-)
+data class FolderLevel(val id: String, val name: String)
+
+enum class FileCategory(val label: String) {
+    ALL("Semua"),
+    PHOTO("Foto"),
+    VIDEO("Video"),
+    MUSIC("Musik"),
+    DOCUMENT("Dokumen")
+}
 
 @Composable
 fun FileKuApp() {
-    var selectedTab by remember { mutableStateOf("Beranda") }
-    var treeUri by remember { mutableStateOf<Uri?>(null) }
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("fileku", Context.MODE_PRIVATE)
+    }
 
-    val folderPicker = rememberLauncherForActivityResult(
+    var treeUri by remember {
+        mutableStateOf(prefs.getString("tree", null)?.let(Uri::parse))
+    }
+    var tab by remember { mutableStateOf("Beranda") }
+    var category by remember { mutableStateOf(FileCategory.ALL) }
+
+    val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             try {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                // Simpan izin agar akses tetap tersedia setelah aplikasi ditutup.
-                // Izin diberikan oleh pemilih folder Android.
-            } catch (_: Exception) {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+                prefs.edit().putString("tree", uri.toString()).apply()
+                treeUri = uri
+                tab = "File"
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(
+                    context, "Gagal menyimpan izin: ${e.message}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
             }
-            treeUri = uri
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Accent,
-            background = Navy,
-            surface = CardBlue
-        )
-    ) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = Accent, surface = CardBlue)) {
         Scaffold(
             containerColor = Navy,
             bottomBar = {
                 NavigationBar(containerColor = CardBlue) {
-                    val tabs = listOf(
+                    listOf(
                         Triple("Beranda", Icons.Default.Home, "Beranda"),
                         Triple("File", Icons.Default.Folder, "File"),
                         Triple("Arsip", Icons.Default.Archive, "Arsip"),
                         Triple("Pengaturan", Icons.Default.Settings, "Pengaturan")
-                    )
-
-                    tabs.forEach { (label, icon, route) ->
+                    ).forEach { (label, icon, route) ->
                         NavigationBarItem(
-                            selected = selectedTab == route,
+                            selected = tab == route,
                             onClick = {
-                                selectedTab = route
-                                if (route == "File" && treeUri == null) {
-                                    folderPicker.launch(null)
-                                }
+                                tab = route
+                                if (route == "File" && treeUri == null) picker.launch(null)
                             },
-                            icon = { Icon(icon, contentDescription = label) },
+                            icon = { Icon(icon, null) },
                             label = { Text(label) }
                         )
                     }
                 }
             }
         ) { padding ->
-            when (selectedTab) {
-                "Beranda" -> HomeScreen(Modifier.padding(padding))
-                "File" -> FileBrowserScreen(
-                    treeUri = treeUri,
-                    onChooseFolder = { folderPicker.launch(null) },
-                    modifier = Modifier.padding(padding)
+            when (tab) {
+                "Beranda" -> HomeScreen(
+                    Modifier.padding(padding),
+                    onOpen = { tab = "File" },
+                    onPick = { picker.launch(null) },
+                    onCategory = {
+                        category = it
+                        tab = "File"
+                    }
                 )
-                "Arsip" -> SimpleScreen(
-                    "Pengelola Arsip",
-                    "Fitur arsip akan kita bangun berikutnya.",
+                "File" -> FileBrowserScreen(
+                    treeUri, category,
+                    { picker.launch(null) },
+                    { category = it },
                     Modifier.padding(padding)
                 )
-                else -> SimpleScreen(
+                "Arsip" -> InfoScreen(
+                    "Pengelola Arsip",
+                    "Fitur ZIP akan dikembangkan pada tahap berikutnya.",
+                    Modifier.padding(padding)
+                )
+                else -> InfoScreen(
                     "Pengaturan",
-                    "Pengembang: Kiko",
+                    "FILEKU 2.0\nPengembang: Kiko\nAplikasi pengelola file offline.",
                     Modifier.padding(padding)
                 )
             }
@@ -132,57 +153,77 @@ fun FileKuApp() {
 }
 
 @Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
+fun HomeScreen(
+    modifier: Modifier,
+    onOpen: () -> Unit,
+    onPick: () -> Unit,
+    onCategory: (FileCategory) -> Unit
+) {
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text("FILEKU", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = White)
-            Text("Smart File Manager", color = Muted, fontSize = 14.sp)
+            Text("FILEKU", color = White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+            Text("Smart File Manager", color = Muted)
             Text("Pengembang: Kiko", color = Accent, fontSize = 12.sp)
         }
-
         item {
             Column(
-                modifier = Modifier.fillMaxWidth()
+                Modifier.fillMaxWidth()
                     .background(CardBlue, RoundedCornerShape(22.dp))
+                    .clickable { onPick() }
                     .padding(20.dp)
             ) {
-                Icon(Icons.Default.Storage, null, tint = Accent, modifier = Modifier.size(35.dp))
+                Icon(Icons.Default.Storage, null, tint = Accent, modifier = Modifier.size(36.dp))
                 Spacer(Modifier.height(12.dp))
-                Text("Penyimpanan perangkat", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("Kelola semua file dalam satu tempat.", color = Muted)
+                Text("Penyimpanan perangkat", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("Pilih folder untuk mulai mengelola file.", color = Muted)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onOpen) { Text("Buka file") }
             }
         }
-
         item {
             Text("Kategori File", color = White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CategoryCard("Foto", Icons.Default.Image, Modifier.weight(1f))
-                CategoryCard("Video", Icons.Default.VideoLibrary, Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CategoryCard("Foto", Icons.Default.Image, Modifier.weight(1f)) {
+                    onCategory(FileCategory.PHOTO)
+                }
+                CategoryCard("Video", Icons.Default.VideoLibrary, Modifier.weight(1f)) {
+                    onCategory(FileCategory.VIDEO)
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CategoryCard("Musik", Icons.Default.MusicNote, Modifier.weight(1f))
-                CategoryCard("Dokumen", Icons.Default.Description, Modifier.weight(1f))
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CategoryCard("Musik", Icons.Default.MusicNote, Modifier.weight(1f)) {
+                    onCategory(FileCategory.MUSIC)
+                }
+                CategoryCard("Dokumen", Icons.Default.Description, Modifier.weight(1f)) {
+                    onCategory(FileCategory.DOCUMENT)
+                }
             }
         }
-
         item {
-            Text("Fitur FILEKU", color = White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            FeatureRow(Icons.Default.Folder, "Penyimpanan Internal")
-            FeatureRow(Icons.Default.SdStorage, "Kartu SD")
-            FeatureRow(Icons.Default.Visibility, "File Tersembunyi")
-            FeatureRow(Icons.Default.Archive, "ZIP • RAR • 7Z")
+            OutlinedButton(onClick = { onCategory(FileCategory.ALL) }, Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.FolderOpen, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Semua file")
+            }
         }
     }
 }
 
 @Composable
-fun CategoryCard(title: String, icon: ImageVector, modifier: Modifier = Modifier) {
+fun CategoryCard(
+    title: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     Column(
-        modifier = modifier.background(CardBlue, RoundedCornerShape(18.dp)).padding(18.dp),
+        modifier.background(CardBlue, RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, null, tint = Accent)
@@ -192,47 +233,39 @@ fun CategoryCard(title: String, icon: ImageVector, modifier: Modifier = Modifier
 }
 
 @Composable
-fun FeatureRow(icon: ImageVector, title: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = Accent)
-        Spacer(Modifier.width(14.dp))
-        Text(title, color = White)
-    }
-}
-
-@Composable
 fun FileBrowserScreen(
     treeUri: Uri?,
-    onChooseFolder: () -> Unit,
-    modifier: Modifier = Modifier
+    category: FileCategory,
+    onPick: () -> Unit,
+    onCategory: (FileCategory) -> Unit,
+    modifier: Modifier
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var currentId by remember(treeUri) { mutableStateOf<String?>(null) }
     var currentName by remember(treeUri) { mutableStateOf("Penyimpanan") }
-    var levels by remember(treeUri) { mutableStateOf(listOf<FolderLevel>()) }
-    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var levels by remember(treeUri) { mutableStateOf(emptyList<FolderLevel>()) }
+    var entries by remember { mutableStateOf(emptyList<FileEntry>()) }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
     var refreshKey by remember { mutableIntStateOf(0) }
+
+    var createDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var menuTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var inputName by remember { mutableStateOf("") }
 
     LaunchedEffect(treeUri, currentId, refreshKey) {
         if (treeUri != null) {
             loading = true
-            error = null
-
+            errorMessage = null
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val rootId = currentId ?: DocumentsContract.getTreeDocumentId(treeUri)
-                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                        treeUri, rootId
-                    )
-
+                    val root = currentId ?: DocumentsContract.getTreeDocumentId(treeUri)
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, root)
                     val list = mutableListOf<FileEntry>()
                     val projection = arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -242,35 +275,23 @@ fun FileBrowserScreen(
                     )
 
                     context.contentResolver.query(
-                        childrenUri, projection, null, null,
+                        children, projection, null, null,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME + " ASC"
                     )?.use { cursor ->
-                        val idIndex = cursor.getColumnIndex(
-                            DocumentsContract.Document.COLUMN_DOCUMENT_ID
-                        )
-                        val nameIndex = cursor.getColumnIndex(
-                            DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                        )
-                        val typeIndex = cursor.getColumnIndex(
-                            DocumentsContract.Document.COLUMN_MIME_TYPE
-                        )
-                        val sizeIndex = cursor.getColumnIndex(
-                            DocumentsContract.Document.COLUMN_SIZE
-                        )
+                        val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
 
                         while (cursor.moveToNext()) {
-                            val id = cursor.getString(idIndex)
-                            val name = cursor.getString(nameIndex) ?: "Tanpa nama"
-                            val type = cursor.getString(typeIndex)
-                            val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex))
-                                cursor.getLong(sizeIndex) else 0L
-
+                            val mime = cursor.getString(mimeCol) ?: "*/*"
                             list.add(
                                 FileEntry(
-                                    id = id,
-                                    name = name,
-                                    isDirectory = type == DocumentsContract.Document.MIME_TYPE_DIR,
-                                    size = size
+                                    cursor.getString(idCol),
+                                    cursor.getString(nameCol) ?: "Tanpa nama",
+                                    mime,
+                                    mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                                    if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
                                 )
                             )
                         }
@@ -280,23 +301,45 @@ fun FileBrowserScreen(
                 entries = result
             } catch (e: Exception) {
                 entries = emptyList()
-                error = e.message ?: "Tidak dapat membaca folder."
+                errorMessage = e.message ?: "Tidak dapat membaca folder."
             }
             loading = false
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp)
-    ) {
+    fun goBack() {
+        if (levels.isNotEmpty()) {
+            val previous = levels.last()
+            levels = levels.dropLast(1)
+            currentId = previous.id
+            currentName = previous.name
+        } else {
+            currentId = null
+            currentName = "Penyimpanan"
+        }
+    }
+
+    BackHandler(enabled = currentId != null) { goBack() }
+
+    val visible = entries.filter { entry ->
+        val matchesName = entry.name.contains(search, ignoreCase = true)
+        val matchesCategory = when (category) {
+            FileCategory.ALL -> true
+            FileCategory.PHOTO -> entry.mime.startsWith("image/")
+            FileCategory.VIDEO -> entry.mime.startsWith("video/")
+            FileCategory.MUSIC -> entry.mime.startsWith("audio/")
+            FileCategory.DOCUMENT -> entry.mime.startsWith("text/") ||
+                entry.mime == "application/pdf" ||
+                entry.mime.contains("word") ||
+                entry.mime.contains("excel") ||
+                entry.mime.contains("powerpoint")
+        }
+        matchesName && (entry.directory || matchesCategory)
+    }
+
+    Column(modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Pengelola File",
-                color = White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
+            Text("Pengelola File", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             IconButton(onClick = { refreshKey++ }) {
                 Icon(Icons.Default.Refresh, null, tint = Accent)
             }
@@ -305,68 +348,57 @@ fun FileBrowserScreen(
         if (treeUri == null) {
             Spacer(Modifier.height(30.dp))
             Icon(Icons.Default.FolderOpen, null, tint = Accent, modifier = Modifier.size(60.dp))
-            Spacer(Modifier.height(15.dp))
+            Spacer(Modifier.height(12.dp))
             Text("Hubungkan penyimpanan", color = White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "Pilih folder penyimpanan internal agar FILEKU dapat menampilkan file dan folder.",
-                color = Muted
-            )
+            Text("Pilih folder yang ingin dikelola.", color = Muted)
             Spacer(Modifier.height(20.dp))
-            Button(onClick = onChooseFolder) {
-                Text("Pilih penyimpanan")
-            }
+            Button(onClick = onPick) { Text("Pilih penyimpanan") }
         } else {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Cari file atau folder...") },
+                leadingIcon = { Icon(Icons.Default.Search, null) }
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FileCategory.entries.forEach {
+                    FilterChip(
+                        selected = category == it,
+                        onClick = { onCategory(it) },
+                        label = { Text(it.label) }
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        if (levels.isNotEmpty()) {
-                            val previous = levels.last()
-                            levels = levels.dropLast(1)
-                            currentId = previous.id
-                            currentName = previous.name
-                        } else {
-                            currentId = null
-                            currentName = "Penyimpanan"
-                        }
-                    },
-                    enabled = currentId != null
-                ) {
+                IconButton(onClick = { goBack() }, enabled = currentId != null) {
                     Icon(Icons.Default.ArrowBack, null, tint = White)
                 }
-
-                Column(modifier = Modifier.weight(1f)) {
+                Column(Modifier.weight(1f)) {
                     Text(currentName, color = White, fontWeight = FontWeight.Bold)
-                    Text("${entries.size} item", color = Muted, fontSize = 12.sp)
+                    Text("${visible.size} item", color = Muted, fontSize = 12.sp)
                 }
-
-                IconButton(onClick = { showCreateDialog = true }) {
+                IconButton(onClick = { inputName = ""; createDialog = true }) {
                     Icon(Icons.Default.CreateNewFolder, null, tint = Accent)
                 }
             }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
+            errorMessage?.let { Text("Gagal: $it", color = Color.Red) }
 
-            if (loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Accent
-                )
-            }
-
-            error?.let {
-                Text("Gagal membaca: $it", color = Color.Red)
-            }
-
-            if (!loading && entries.isEmpty() && error == null) {
+            if (!loading && visible.isEmpty() && errorMessage == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Folder ini masih kosong.", color = Muted)
+                    Text("Tidak ada file atau folder.", color = Muted)
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    items(entries, key = { it.id }) { entry ->
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(visible, key = { it.id }) { entry ->
                         Row(
-                            modifier = Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth()
                                 .background(CardBlue, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    if (entry.isDirectory) {
+                                    if (entry.directory) {
                                         levels = levels + FolderLevel(
                                             currentId ?: DocumentsContract.getTreeDocumentId(treeUri),
                                             currentName
@@ -375,42 +407,58 @@ fun FileBrowserScreen(
                                         currentName = entry.name
                                     } else {
                                         try {
-                                            val fileUri = DocumentsContract.buildDocumentUriUsingTree(
-                                                treeUri, entry.id
-                                            )
+                                            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.id)
                                             val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(
-                                                    fileUri,
-                                                    context.contentResolver.getType(fileUri) ?: "*/*"
-                                                )
+                                                setDataAndType(uri, entry.mime)
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(intent)
                                         } catch (_: Exception) {
-                                            error = "Tidak ada aplikasi yang dapat membuka file ini."
+                                            errorMessage = "Tidak ada aplikasi yang dapat membuka file ini."
                                         }
                                     }
                                 }
-                                .padding(14.dp),
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                if (entry.isDirectory) Icons.Default.Folder
-                                else Icons.Default.InsertDriveFile,
-                                null,
-                                tint = Accent
+                                if (entry.directory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                null, tint = Accent
                             )
-                            Spacer(Modifier.width(14.dp))
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(entry.name, color = White, fontWeight = FontWeight.Medium)
                                 Text(
-                                    if (entry.isDirectory) "Folder" else formatFileSize(entry.size),
-                                    color = Muted,
-                                    fontSize = 12.sp
+                                    if (entry.directory) "Folder" else formatFileSize(entry.size),
+                                    color = Muted, fontSize = 12.sp
                                 )
                             }
-                            if (entry.isDirectory) {
-                                Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                            Box {
+                                IconButton(onClick = { menuTarget = entry }) {
+                                    Icon(Icons.Default.MoreVert, null, tint = Muted)
+                                }
+                                DropdownMenu(
+                                    expanded = menuTarget?.id == entry.id,
+                                    onDismissRequest = { menuTarget = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Ubah nama") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                        onClick = {
+                                            inputName = entry.name
+                                            renameTarget = entry
+                                            menuTarget = null
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Hapus") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                        onClick = {
+                                            deleteTarget = entry
+                                            menuTarget = null
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -418,76 +466,4 @@ fun FileBrowserScreen(
             }
         }
     }
-
-    if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            title = { Text("Buat folder baru") },
-            text = {
-                OutlinedTextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    label = { Text("Nama folder") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = newFolderName.trim()
-                        if (name.isNotEmpty() && treeUri != null) {
-                            try {
-                                val parentId = currentId
-                                    ?: DocumentsContract.getTreeDocumentId(treeUri)
-                                val parentUri = DocumentsContract.buildDocumentUriUsingTree(
-                                    treeUri, parentId
-                                )
-                                DocumentsContract.createDocument(
-                                    context.contentResolver,
-                                    parentUri,
-                                    DocumentsContract.Document.MIME_TYPE_DIR,
-                                    name
-                                )
-                                refreshKey++
-                                newFolderName = ""
-                                showCreateDialog = false
-                            } catch (e: Exception) {
-                                error = "Gagal membuat folder: ${e.message}"
-                                showCreateDialog = false
-                            }
-                        }
-                    }
-                ) { Text("Buat") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Batal")
-                }
-            }
-        )
-    }
-}
-
-fun formatFileSize(size: Long): String {
-    if (size < 1024) return "$size B"
-    if (size < 1024 * 1024) return "%.1f KB".format(size / 1024.0)
-    if (size < 1024L * 1024L * 1024L) return "%.1f MB".format(size / (1024.0 * 1024.0))
-    return "%.2f GB".format(size / (1024.0 * 1024.0 * 1024.0))
-}
-
-@Composable
-fun SimpleScreen(
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(title, color = White, fontSize = 26.sp)
-        Spacer(Modifier.height(12.dp))
-        Text(subtitle, color = Muted)
-    }
-}
+    
