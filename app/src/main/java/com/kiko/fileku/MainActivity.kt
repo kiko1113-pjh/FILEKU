@@ -1,10 +1,10 @@
+
 package com.kiko.fileku
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,9 +49,7 @@ fun FileKuApp() {
         Scaffold(
             containerColor = Navy,
             bottomBar = {
-                NavigationBar(
-                    containerColor = CardBlue
-                ) {
+                NavigationBar(containerColor = CardBlue) {
                     val tabs = listOf(
                         Triple("Beranda", Icons.Default.Home, "Beranda"),
                         Triple("File", Icons.Default.Folder, "File"),
@@ -71,9 +69,7 @@ fun FileKuApp() {
             }
         ) { padding ->
             when (selectedTab) {
-                "Beranda" -> HomeScreen(
-                    Modifier.padding(padding)
-                )
+                "Beranda" -> HomeScreen(Modifier.padding(padding))
                 "File" -> SimpleScreen(
                     "Pengelola File",
                     "Pilih penyimpanan internal atau kartu SD.",
@@ -109,16 +105,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
                 fontWeight = FontWeight.ExtraBold,
                 color = White
             )
-            Text(
-                "Smart File Manager",
-                color = Muted,
-                fontSize = 14.sp
-            )
-            Text(
-                "Pengembang: Kiko",
-                color = Accent,
-                fontSize = 12.sp
-            )
+            Text("Smart File Manager", color = Muted)
+            Text("Pengembang: Kiko", color = Accent, fontSize = 12.sp)
         }
 
         item {
